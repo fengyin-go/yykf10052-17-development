@@ -29,3 +29,23 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+
+
+class EvidenceExportPayload(BaseModel):
+    result_ids: list[int] = Field(default_factory=list)
+    audit_no: str | None = None
+    interrupt_after: int | None = Field(default=None, description="模拟导出中断：只写入前 N 条")
+    seal: bool = True
+
+
+class EvidenceCorrectionPayload(BaseModel):
+    result_ids: list[int] | None = None
+    result_id: int | None = None
+    field: str | None = None
+    new_value: str | None = None
+    disposition: str = "本轮"
+    confirmed: bool = True
+
+
+class EvidenceSignPayload(BaseModel):
+    audit_no: str

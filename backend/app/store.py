@@ -15,9 +15,13 @@ class Store:
         self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.active = ContextVar("workbench_transaction", default=None)
+        self.active_state = ContextVar("workbench_state_transaction", default=None)
         with closing(self.connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, data TEXT NOT NULL)"
             )
             db.executemany(
                 "INSERT OR IGNORE INTO modules VALUES (?,?)",
@@ -26,6 +30,21 @@ class Store:
                     for name, rows in SEED_ROWS.items()
                 ],
             )
+            # 既有库的签名结果若没有确认编号，按结果编号补齐，保证证据可追溯。
+            row = db.execute(
+                "SELECT records FROM modules WHERE name='result'").fetchone()
+            if row:
+                rows = json.loads(row[0])
+                changed = False
+                for item in rows:
+                    if not item.get("确认编号"):
+                        item["确认编号"] = f"CONF-{item.get('结果编号', item.get('id'))}"
+                        changed = True
+                if changed:
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name='result'",
+                        (json.dumps(rows, ensure_ascii=False),),
+                    )
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=10)
@@ -51,6 +70,37 @@ class Store:
             "SELECT records FROM modules WHERE name=?", (module,)
         ).fetchone()
         return json.loads(row[0]) if row else []
+
+    @contextmanager
+    def edit_state(self, name):
+        """事务化读取/写回命名状态块（归档元数据等），与模块事务共用连接隔离。"""
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            current = self.read_state_from(db, name)
+            if current is None:
+                current = {}
+            token = self.active_state.set((db, name, current))
+            try:
+                yield current
+                db.execute(
+                    "INSERT INTO state VALUES (?,?) ON CONFLICT(name) DO UPDATE SET data=excluded.data",
+                    (name, json.dumps(current, ensure_ascii=False)),
+                )
+            finally:
+                self.active_state.reset(token)
+
+    @staticmethod
+    def read_state_from(db, name):
+        row = db.execute("SELECT data FROM state WHERE name=?", (name,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def read_state(self, name):
+        active = self.active_state.get()
+        if active:
+            db, current, data = active
+            return data if name == current else self.read_state_from(db, name)
+        with closing(self.connect()) as db:
+            return self.read_state_from(db, name)
 
     def module_names(self):
         return sorted(SEED_ROWS)

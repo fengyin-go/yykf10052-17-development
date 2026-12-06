@@ -16,9 +16,11 @@
 │   └── vite.config.ts        dev server 配置（open: false）
 ├── backend/                  FastAPI（Python） 后端
 │   ├── app/routers/resource.py  通用查询/导出/登记/动作接口
+│   ├── app/routers/evidence.py  验签证据归档/更正/恢复/签收/依据回查
 │   ├── app/services/<key>.py    每个模块独立领域逻辑
+│   ├── app/services/evidence.py 验签证据归档领域规则
 │   ├── app/services/base.py     共享服务骨架
-│   └── app/store.py          内存数据仓库与示例数据
+│   └── app/store.py         持久化数据仓库与示例数据
 ├── .gitignore
 └── docker-compose.yml
 ```
@@ -53,7 +55,7 @@ npm run dev
 | 证书管理 | `certificate` | 证书 | 证书编号、证书类型、颁发机构 |
 | 签名通道 | `channel` | 通道 | 通道编号、通道类型、当前负载 |
 | 签名请求 | `request` | 签名请求 | 请求编号、请求摘要、请求时间 |
-| 签名结果 | `result` | 签名结果 | 结果编号、签名值、签名时间 |
+| 签名结果 | `result` | 签名结果 | 结果编号、签名值、签名时间、确认编号 |
 | 轮换策略 | `rotate` | 轮换 | 轮换编号、旧证书号、新证书号 |
 | 审计记录 | `audit` | 审计 | 审计编号、操作时间、操作类型 |
 | 证书吊销 | `revoke` | 吊销 | 吊销编号、证书编号、吊销原因 |
@@ -71,9 +73,35 @@ npm run dev
 | 链上存证 | `notarize` | 存证 | 存证编号、交易哈希、存证时间 |
 | 额度管理 | `limit` | 额度 | 额度编号、日剩余量、月剩余量 |
 
+## 验签证据归档
+
+除通用资源路由外，`/api/evidence` 提供把签名结果的确认依据打包成可交付审计签收的证据包：
+
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/evidence/eligible` | 可选作确认依据的签名结果（含确认编号、来源 `result#id`） |
+| `POST /api/evidence/export` | `{result_ids, audit_no?, interrupt_after?, seal?}` 导出证据归档 |
+| `GET /api/evidence` / `GET /api/evidence/{交付号}` | 归档列表 / 交付详情（可带 `manifest_no` 查历史清册） |
+| `POST /api/evidence/{交付号}/seal` | 封册，生成可下载的证据包原文件 |
+| `POST /api/evidence/{交付号}/restore` | 按原交付号恢复导出并核对完整证据清单 |
+| `POST /api/evidence/{交付号}/corrections` | 补入已确认更正（`disposition` 为本轮/后续） |
+| `POST /api/evidence/{交付号}/sign-off` | 审计签收，只受理完整已封册清册，回写审计登记 |
+| `GET /api/evidence/audits/{审计号}/basis` | 按审计号（含旧号）回查办理依据、原 R2 依据与旧清册编号 |
+| `GET /api/evidence/{交付号}/download` | 下载清册原文件（已封册/已签收） |
+| `GET /api/evidence/audits/{审计号}/file` | 下载已签收历史数据对应的原文件 |
+
+领域规则：
+
+- 一个结果在清册中只出现一次，条目带 `来源`（`result#id`）可追溯。
+- 导出中断只留下半份文件（状态「准备失败」），不能封册或签收；须按原交付号恢复完整清单后才能继续。
+- 未封册交付可补入已确认更正；本轮改动必须列出实际改动。若本轮仍按合法原版出册，则更正记为「后续」并保留明确去向。
+- 审计签收冻结当时验签结论与原文件；已签收清册的原文件与结论永久保留，可按旧审计号或旧清册编号回查。
+- 审计记录不能被直接「审计确认」绕过清册，签收结果会回写交付待办和审计登记。
+
 ## 约定
 
 - 全部模块共享`frontend/src/views/WorkbenchView.vue|tsx`和一套资源路由。
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+- 验签证据归档有独立页面 `/evidence`；固定路由先于 `/:moduleKey` 注册。
